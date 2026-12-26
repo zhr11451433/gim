@@ -107,7 +107,7 @@ func main() {
 		log.Fatalf("初始化JWT失败: %v", err)
 	}
 	//web服务启动与关闭
-	r := route.NewRoute(route.RouterConfig{DB: db, JWT: jwt})
+	r := route.NewRoute(route.RouterConfig{DB: db, JWT: jwt, RDB: rdb})
 	err = RunServer(cfg.Server.Port, r)
 	if err != nil {
 		log.Fatal(err)

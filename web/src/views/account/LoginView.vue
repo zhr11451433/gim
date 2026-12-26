@@ -2,11 +2,8 @@
 import { reactive, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { loginApi } from '@/api/account'
-import {
-  CURRENT_USER_STORAGE_KEY,
-  type LoginForm,
-  type LoginReq,
-} from '@/types/account'
+import type { LoginForm, LoginReq } from '@/types/account'
+import { setToken } from '@/utils/token'
 
 // 获取路由实例，用于登录成功后通过代码跳转到 /home 占位页
 const router = useRouter()
@@ -58,10 +55,10 @@ const handleLoginSubmit = async (): Promise<void> => {
     // 等待后端返回结果；若 HTTP 状态码为 400/500，request.ts 拦截器会自动抛出带后端错误文案的 Error
     const resp = await loginApi(payload)
 
-    // 将后端返回的账号名称与 ID 存入 sessionStorage（序列化为 JSON 字符串，类似 Go 的 json.Marshal）
-    sessionStorage.setItem(CURRENT_USER_STORAGE_KEY, JSON.stringify(resp))
+    // 保存后端签发的 JWT Token，后续请求会自动在 Authorization 请求头中携带
+    setToken(resp.token)
 
-    // 验证通过，跳转到登录成功占位页
+    // 老用户登录直接进入聊天占位页，跳过新用户资料完善引导页
     await router.push('/home')
   } catch (err: unknown) {
     // 捕获拦截器统一包装后的 Error，直接展示后端返回的“用户不存在”/“密码错误”等提示

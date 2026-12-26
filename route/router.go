@@ -1,12 +1,15 @@
 package route
 
 import (
+	"context"
 	"gim/auth"
 	"gim/middleware"
 	"gim/user_account"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -18,6 +21,7 @@ func Health(c *gin.Context) {
 type RouterConfig struct {
 	DB  *gorm.DB
 	JWT *auth.JWTManager
+	RDB *redis.Client
 }
 
 func NewRoute(cfg RouterConfig) *gin.Engine {
@@ -25,11 +29,17 @@ func NewRoute(cfg RouterConfig) *gin.Engine {
 	r.GET("/", Health)
 	//用户的一系列操作
 	userAccountRepo := user_account.NewUserAccountRepo(cfg.DB)
-	userAccountService := user_account.NewUserAccountService(userAccountRepo, cfg.JWT)
+	//nameFilter 用户布隆过滤器
+	nameFilter := user_account.NewRedisBloomFilter(cfg.RDB)
+	userAccountService := user_account.NewUserAccountService(userAccountRepo, cfg.JWT, nameFilter)
+	if err := userAccountService.WarmUpNameFilter(context.Background()); err != nil {
+		log.Printf("预热布隆过滤器失败: %v", err)
+	}
 	userAccountHandler := user_account.NewUserAccountHandler(userAccountService)
 	userAccount := r.Group("/account")
 	{
 		//公开路由 不需要jwt
+		userAccount.GET("/check-username", userAccountHandler.CheckUserName)
 		userAccount.POST("/register", userAccountHandler.Register)
 		userAccount.POST("/login", userAccountHandler.Login)
 		userAccount.POST("/updatepassword", userAccountHandler.UpdatePassword)
@@ -39,6 +49,8 @@ func NewRoute(cfg RouterConfig) *gin.Engine {
 		{
 			authed.POST("/logout", userAccountHandler.Logout)
 			// 接下来写的查看/修改个人信息也直接放这里！
+			authed.POST("/updateprofile", userAccountHandler.UpdateProfile)
+			authed.GET("/profile", userAccountHandler.GetProfile)
 		}
 	}
 

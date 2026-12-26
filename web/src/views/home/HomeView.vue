@@ -1,35 +1,49 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { CURRENT_USER_STORAGE_KEY, type SessionUser } from '@/types/account'
+import { getProfileApi, logoutApi } from '@/api/account'
+import type { UserProfile } from '@/types/account'
+import { clearToken } from '@/utils/token'
 
-// 获取路由控制器实例，用于执行代码触发的页面跳转（如返回登录页）
+// 获取路由控制器实例，用于退出登录后跳转回 /login
 const router = useRouter()
 
-// 保存当前登录或注册成功后的用户信息，使用统一的 SessionUser 类型同时兼容登录（含 account_id）与注册（不含 account_id）
-const currentUser = ref<SessionUser | null>(null)
+// 保存通过 JWT 调后端 GET /account/profile 拉取到的真实数据库资料
+const profile = ref<UserProfile | null>(null)
+const loading = ref<boolean>(true)
+const loggingOut = ref<boolean>(false)
+const errorMessage = ref<string>('')
 
-// onMounted 生命周期钩子：在页面 DOM 挂载完成后自动执行一次
-onMounted(() => {
-  const raw = sessionStorage.getItem(CURRENT_USER_STORAGE_KEY)
-  if (!raw) {
-    void router.replace('/login')
-    return
-  }
-
+// 组件挂载时携带 JWT 请求后端个人资料接口，验证当前登录态与资料修改结果是否已落库
+onMounted(async () => {
+  loading.value = true
+  errorMessage.value = ''
   try {
-    // 将 JSON 字符串反序列化为 SessionUser 对象（类似 Go 中的 json.Unmarshal）
-    currentUser.value = JSON.parse(raw) as SessionUser
-  } catch {
-    sessionStorage.removeItem(CURRENT_USER_STORAGE_KEY)
-    void router.replace('/login')
+    const resp = await getProfileApi()
+    profile.value = resp.profile
+  } catch (err: unknown) {
+    errorMessage.value = err instanceof Error ? err.message : '加载用户信息失败'
+  } finally {
+    loading.value = false
   }
 })
 
-// 清理本地会话缓存并跳回登录页，方便注册成功后直接测试用新账号登录
+// 退出登录：调用后端 POST /account/logout 将当前 JWT 写入 Redis 黑名单，随后清理本地 Token 并回登录页
 const handleLogout = async (): Promise<void> => {
-  sessionStorage.removeItem(CURRENT_USER_STORAGE_KEY)
-  await router.push('/login')
+  if (loggingOut.value) {
+    return
+  }
+
+  loggingOut.value = true
+  try {
+    await logoutApi()
+  } catch {
+    // 即使后端 Token 已过期或网络异常，仍执行本地清理并退出到登录页
+  } finally {
+    clearToken()
+    loggingOut.value = false
+    await router.push('/login')
+  }
 }
 </script>
 
@@ -37,26 +51,45 @@ const handleLogout = async (): Promise<void> => {
   <main class="home-page">
     <section class="home-container">
       <div class="brand-logo">GIM</div>
-      <h1 class="home-title">ACCOUNT VERIFIED</h1>
-      <p class="home-subtitle">Connected to Go backend successfully (Placeholder Page)</p>
+      <h1 class="home-title">CHAT WORKSPACE</h1>
+      <p class="home-subtitle">
+        JWT verified &amp; connected to Go backend (Chat Placeholder)
+      </p>
 
-      <div v-if="currentUser" class="account-card">
+      <div v-if="errorMessage" class="error-banner" role="alert">
+        {{ errorMessage }}
+      </div>
+
+      <div v-if="loading" class="status-loading">Loading profile...</div>
+
+      <div v-else-if="profile" class="account-card">
         <div class="account-row">
-          <span class="account-label">STATUS</span>
-          <span class="account-value">{{ currentUser.status }}</span>
-        </div>
-        <div class="account-row">
-          <span class="account-label">ACCOUNT NAME</span>
-          <span class="account-value">{{ currentUser.account_name }}</span>
-        </div>
-        <div v-if="currentUser.account_id !== undefined" class="account-row">
           <span class="account-label">ACCOUNT ID</span>
-          <span class="account-value">#{{ currentUser.account_id }}</span>
+          <span class="account-value">#{{ profile.id }}</span>
+        </div>
+        <div class="account-row">
+          <span class="account-label">NICKNAME</span>
+          <span class="account-value">{{ profile.user_name }}</span>
+        </div>
+        <div class="account-row">
+          <span class="account-label">PHONE</span>
+          <span class="account-value">{{ profile.phone_number }}</span>
+        </div>
+        <div class="account-row account-row-signature">
+          <span class="account-label">SIGNATURE</span>
+          <span class="account-value">
+            {{ profile.signature || '未设置个性签名' }}
+          </span>
         </div>
       </div>
 
-      <button class="logout-button" type="button" @click="handleLogout">
-        Back to Login
+      <button
+        class="logout-button"
+        type="button"
+        :disabled="loggingOut"
+        @click="handleLogout"
+      >
+        {{ loggingOut ? 'Logging out...' : 'Log Out' }}
       </button>
     </section>
   </main>
@@ -74,7 +107,7 @@ const handleLogout = async (): Promise<void> => {
 
 .home-container {
   width: 100%;
-  max-width: 348px;
+  max-width: 368px;
   text-align: center;
 }
 
@@ -111,6 +144,25 @@ const handleLogout = async (): Promise<void> => {
   color: #444444;
 }
 
+.error-banner {
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border: 1px solid #d32f2f;
+  background-color: #fff5f5;
+  color: #c62828;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.status-loading {
+  margin-bottom: 22px;
+  padding: 20px;
+  border: 1px solid #e5e5e5;
+  font-size: 13px;
+  color: #767676;
+}
+
 .account-card {
   display: flex;
   flex-direction: column;
@@ -126,10 +178,16 @@ const handleLogout = async (): Promise<void> => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
   font-size: 13px;
 }
 
+.account-row-signature {
+  align-items: flex-start;
+}
+
 .account-label {
+  flex-shrink: 0;
   font-weight: 700;
   font-size: 11px;
   letter-spacing: 0.04em;
@@ -139,6 +197,8 @@ const handleLogout = async (): Promise<void> => {
 .account-value {
   font-weight: 600;
   color: #000000;
+  text-align: right;
+  word-break: break-word;
 }
 
 .logout-button {
@@ -153,10 +213,17 @@ const handleLogout = async (): Promise<void> => {
   font-weight: 700;
   letter-spacing: 0.01em;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition:
+    background-color 0.15s ease,
+    opacity 0.15s ease;
 }
 
-.logout-button:hover {
+.logout-button:hover:not(:disabled) {
   background-color: #222222;
+}
+
+.logout-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 </style>

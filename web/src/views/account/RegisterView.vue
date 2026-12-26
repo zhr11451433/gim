@@ -2,20 +2,15 @@
 import { onBeforeUnmount, reactive, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { registerApi } from '@/api/account'
-import {
-  CURRENT_USER_STORAGE_KEY,
-  type RegisterForm,
-  type RegisterReq,
-  type SessionUser,
-} from '@/types/account'
+import type { RegisterForm, RegisterReq } from '@/types/account'
+import { setToken } from '@/utils/token'
 
 // 获取路由实例，用于注册成功后通过代码跳转到与登录共用的 /home 占位页
 const router = useRouter()
 
-// 注册页表单响应式状态，字段受 RegisterForm 接口约束，配合 v-model 与 4 个输入框双向绑定
+// 注册页表单响应式状态，字段受 RegisterForm 接口约束，配合 v-model 与 3 个输入框双向绑定
 const form = reactive<RegisterForm>({
   phoneNumber: '',
-  nickName: '',
   password: '',
   code: '',
 })
@@ -96,13 +91,12 @@ const handleSendCode = (): void => {
   }, 1000)
 }
 
-// 注册表单提交主流程：前置校验 -> 构造后端 JSON 请求体 -> 调用 Axios 注册接口 -> 写入会话并跳转到 /home
+// 注册表单提交主流程：前置校验 -> 构造后端 JSON 请求体 -> 调用 Axios 注册接口 -> 保存 Token 并进入资料完善页
 const handleRegisterSubmit = async (): Promise<void> => {
   const phone = form.phoneNumber.trim()
-  const nickName = form.nickName.trim()
   const code = form.code.trim()
 
-  if (!phone || !nickName || !form.password || !code) {
+  if (!phone || !form.password || !code) {
     errorMessage.value = '请完整填写所有必填项'
     return
   }
@@ -116,26 +110,21 @@ const handleRegisterSubmit = async (): Promise<void> => {
   errorMessage.value = ''
 
   try {
-    // 将前端小驼峰表单状态映射为 Go 后端 RegisterReq 结构体约定的下划线 JSON 字段
+    // 构造严格对齐 Go 后端 RegisterReq 的 JSON 请求体（后端会自动生成默认占位名 gim_<手机号>）
     const payload: RegisterReq = {
-      user_name: nickName,
       phone_number: phone,
       password: form.password,
       code,
     }
 
-    // 调用后端 POST /account/register；若后端返回 400（如“用户已存在”、“密码格式错误”），拦截器会自动抛出 Error
+    // 调用后端 POST /account/register；注册即登录，成功响应中已直接返回 JWT token
     const resp = await registerApi(payload)
 
-    // 组装占位主页所需的会话信息（包含后端返回的 "注册成功" 状态与当前注册的昵称）
-    const sessionUser: SessionUser = {
-      status: resp.status,
-      account_name: nickName,
-    }
-    sessionStorage.setItem(CURRENT_USER_STORAGE_KEY, JSON.stringify(sessionUser))
+    // 写入后端签发的 JWT Token，后续进入资料完善页即可通过 JWT 校验读取并更新个人资料
+    setToken(resp.token)
 
-    // 注册成功，跳转到与登录成功共用的 /home 占位页
-    await router.push('/home')
+    // 新用户注册成功后进入个人资料完善页（设置昵称与个性签名，保存后再进入聊天占位页）
+    await router.push('/profile-setup')
   } catch (err: unknown) {
     errorMessage.value = err instanceof Error ? err.message : '注册失败，请稍后重试'
   } finally {
@@ -177,20 +166,6 @@ onBeforeUnmount(() => {
               @input="clearError"
             />
             <label class="field-label" for="reg-phone">Phone*</label>
-          </div>
-
-          <div class="input-field">
-            <input
-              id="reg-nickname"
-              v-model="form.nickName"
-              class="field-control"
-              type="text"
-              placeholder=" "
-              autocomplete="nickname"
-              required
-              @input="clearError"
-            />
-            <label class="field-label" for="reg-nickname">Nick Name*</label>
           </div>
 
           <div class="input-field">

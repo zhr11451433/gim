@@ -12,5 +12,6 @@ type UserAccount struct {
 	Password  string    `gorm:"type:varchar(255);not null" json:"-"`
 	CreatedAt time.Time `gorm:"autoCreateTime;not null"`
 	UpdatedAt time.Time `gorm:"autoUpdateTime;not null"`
-	//头像之类的之后添加
+	Avatar    string    `gorm:"type:varchar(255);not null;default:''"` // 存头像图片访问 URL
+	Signature string    `gorm:"type:varchar(128);not null;default:''"` // 个性签名
 }
