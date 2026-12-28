@@ -15,6 +15,7 @@ var (
 	// ErrCode 错误的验证码
 	ErrCode      = errors.New("invalid verification")
 	ErrAvatar    = errors.New("invalid avatar")
+	ErrSex       = errors.New("invalid sex")
 	ErrSignature = errors.New("invalid signature")
 )
 
@@ -186,6 +187,7 @@ type UpdateProfileReq struct {
 	UserName  *string `json:"user_name"`
 	Signature *string `json:"signature"`
 	Avatar    *string `json:"avatar"`
+	Sex       *uint8  `json:"sex"`
 }
 
 // UpdateUserProfile 用户更改个人信息
@@ -224,6 +226,12 @@ func (s *UserAccountService) UpdateUserProfile(ctx context.Context, userID uint6
 		}
 		updates["signature"] = *req.Signature
 	}
+	if req.Sex != nil {
+		if *req.Sex > 2 { // 只允许 0(保密) / 1(男) / 2(女)
+			return nil, ErrSex
+		}
+		updates["sex"] = *req.Sex
+	}
 	// 3. 交给仓储层更新
 	if err := s.repo.UpdateProfile(ctx, userID, updates); err != nil {
 		return nil, err
@@ -240,6 +248,7 @@ type ProfileResp struct {
 	PhoneNumber string `json:"phone_number"`
 	Avatar      string `json:"avatar"`
 	Signature   string `json:"signature"`
+	Sex         uint8  `json:"sex"`
 }
 
 // GetProfile 获取个人资料
@@ -254,6 +263,7 @@ func (s *UserAccountService) GetProfile(ctx context.Context, userID uint64) (*Pr
 		PhoneNumber: u.PhoneNumber,
 		Avatar:      u.Avatar,
 		Signature:   u.Signature,
+		Sex:         u.Sex,
 	}, nil
 }
 

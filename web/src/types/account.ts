@@ -28,10 +28,43 @@ export interface ForgotPasswordForm {
 }
 
 /**
+ * 用户性别枚举值（严格对齐 Go 后端 domain.go：0=保密/未知、1=男、2=女）
+ * 使用 TS 字面量联合类型，编译期即可防止传入 0/1/2 以外的非法数字
+ */
+export type UserSex = 0 | 1 | 2
+
+/**
+ * 性别单选按钮组选项结构
+ */
+export interface SexOption {
+  value: UserSex
+  label: string
+}
+
+/**
+ * 性别选择器展示顺序：男 / 女 / 保密
+ */
+export const USER_SEX_OPTIONS: readonly SexOption[] = [
+  { value: 1, label: '男' },
+  { value: 2, label: '女' },
+  { value: 0, label: '保密' },
+]
+
+/**
+ * 性别枚举值到中文展示文案的映射表，供个人主页与聊天侧边栏复用
+ */
+export const USER_SEX_LABEL_MAP: Record<UserSex, string> = {
+  0: '保密',
+  1: '男',
+  2: '女',
+}
+
+/**
  * 个人资料完善页表单 UI 绑定状态
  */
 export interface ProfileSetupForm {
   nickName: string
+  sex: UserSex
   signature: string
 }
 
@@ -100,6 +133,7 @@ export interface UserProfile {
   phone_number: string
   avatar: string
   signature: string
+  sex: UserSex
 }
 
 /**
@@ -111,13 +145,14 @@ export interface GetProfileResp {
 
 /**
  * POST /account/updateprofile 请求体结构
- * TS 的可选属性 '?' 与 Go 后端的 *string 指针语义一一对应：
- * 未传的字段在 JSON 中省略（Go 收到 nil，不修改该列），传入字符串则更新对应字段
+ * TS 的可选属性 '?' 与 Go 后端的指针字段（*string / *uint8）语义一一对应：
+ * 未传的字段在 JSON 中省略（Go 收到 nil，不修改该列），传入具体值则更新对应字段
  */
 export interface UpdateProfileReq {
   user_name?: string
   signature?: string
   avatar?: string
+  sex?: UserSex
 }
 
 /**

@@ -13,9 +13,19 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // 预留给后续联调 Go 后端（config.yaml 中为 8080 端口）的反向代理，解决本地跨域问题
+    // 联调 Go 后端（config.yaml 中为 8080 端口）的反向代理，解决本地开发跨域问题
     proxy: {
       '/account': {
+        target: 'http://127.0.0.1:8080',
+        changeOrigin: true,
+      },
+      // 文件上传接口（POST /upload/image、POST /upload/video）
+      '/upload': {
+        target: 'http://127.0.0.1:8080',
+        changeOrigin: true,
+      },
+      // 静态文件访问接口（GET /files/*key），供 <img> / <video> 标签直接加载后端存储的图片与视频
+      '/files': {
         target: 'http://127.0.0.1:8080',
         changeOrigin: true,
       },

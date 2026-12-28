@@ -4,6 +4,8 @@ import (
 	"context"
 	"gim/auth"
 	"gim/middleware"
+	"gim/storage"
+	"gim/upload"
 	"gim/user_account"
 	"log"
 	"net/http"
@@ -19,9 +21,11 @@ func Health(c *gin.Context) {
 
 // RouterConfig 给router提供的配置结构体 按需在里面增加db redis等字段
 type RouterConfig struct {
-	DB  *gorm.DB
-	JWT *auth.JWTManager
-	RDB *redis.Client
+	DB          *gorm.DB
+	JWT         *auth.JWTManager
+	RDB         *redis.Client
+	Storage     storage.Store
+	FFprobePath string
 }
 
 func NewRoute(cfg RouterConfig) *gin.Engine {
@@ -53,6 +57,21 @@ func NewRoute(cfg RouterConfig) *gin.Engine {
 			authed.GET("/profile", userAccountHandler.GetProfile)
 		}
 	}
+
+	// 文件上传与访问模块（头像、后续群头像与聊天图片/视频共用）
+	imageSvc := upload.NewImageService(cfg.Storage)
+	videoSvc := upload.NewVideoService(cfg.Storage, cfg.FFprobePath)
+	uploadHandler := upload.NewUploadHandler(imageSvc, videoSvc)
+
+	// 上传接口必须登录鉴权，防止匿名刷接口撑爆磁盘
+	uploadGroup := r.Group("/upload")
+	uploadGroup.Use(middleware.JWTAuth(cfg.JWT))
+	{
+		uploadGroup.POST("/image", uploadHandler.UploadImage)
+		uploadGroup.POST("/video", uploadHandler.UploadVideo)
+	}
+	// 文件访问接口保持公开，供前端 <img> / <video> 标签直接加载
+	r.GET("/files/*key", uploadHandler.ServeFile)
 
 	return r
 }

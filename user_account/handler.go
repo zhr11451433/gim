@@ -153,6 +153,10 @@ func (h *UserAccountHandler) UpdateProfile(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "个性签名过长"})
 			return
 		}
+		if errors.Is(err, ErrSex) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "性别参数不合法"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

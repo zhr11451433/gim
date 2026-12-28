@@ -8,6 +8,7 @@ import (
 	"gim/config"
 	"gim/database"
 	"gim/route"
+	"gim/storage"
 
 	"gim/user_account"
 	"log"
@@ -106,8 +107,22 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化JWT失败: %v", err)
 	}
+	// storage（根据 config.yaml 里的 driver 自动选择 local 或 minio）
+	storageCtx, cancelStorage := context.WithTimeout(context.Background(), 10*time.Second)
+	st, err := storage.NewStore(storageCtx, &cfg.Storage)
+	cancelStorage()
+	if err != nil {
+		log.Fatalf("初始化 Storage 失败: %v", err)
+	}
+	fmt.Printf("Storage 初始化成功 (driver=%s)\n", cfg.Storage.Driver)
 	//web服务启动与关闭
-	r := route.NewRoute(route.RouterConfig{DB: db, JWT: jwt, RDB: rdb})
+	r := route.NewRoute(route.RouterConfig{
+		DB: db,
+		JWT: jwt,
+		RDB: rdb,
+		Storage: st,
+		FFprobePath: cfg.Storage.FFprobePath,
+	})
 	err = RunServer(cfg.Server.Port, r)
 	if err != nil {
 		log.Fatal(err)

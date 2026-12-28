@@ -15,12 +15,17 @@ const request: AxiosInstance = axios.create({
 })
 
 // 请求拦截器：在每次 HTTP 请求发出前执行（类似客户端侧的鉴权中间件）
-// 如果本地存在 JWT Token，自动按后端 middleware.JWTAuth 的约定注入 Authorization: Bearer <token>
+// 1. 如果本地存在 JWT Token，自动按后端 middleware.JWTAuth 的约定注入 Authorization: Bearer <token>
+// 2. 如果请求体是 FormData（图片/视频上传），删除默认的 application/json 头，
+//    让浏览器自动生成带 boundary 分隔符的 multipart/form-data 请求头，否则 Gin 的 FormFile("file") 会解析失败
 request.interceptors.request.use(
   (config) => {
     const token = getToken()
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
+    }
+    if (config.data instanceof FormData) {
+      config.headers.delete('Content-Type')
     }
     return config
   },

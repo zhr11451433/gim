@@ -1,39 +1,156 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { getProfileApi, logoutApi } from '@/api/account'
 import type { UserProfile } from '@/types/account'
+import {
+  createDemoFriends,
+  createDemoSessions,
+  formatNowTime,
+  type ChatMessage,
+  type ChatSession,
+  type FriendItem,
+  type NavTab,
+} from '@/types/chat'
 import { clearToken } from '@/utils/token'
+import ChatStage from './components/ChatStage.vue'
+import NavRail from './components/NavRail.vue'
+import SessionListPanel from './components/SessionListPanel.vue'
 
-// 获取路由控制器实例，用于退出登录后跳转回 /login
+// 聊天工作台主壳容器：
+// 职责：拉取当前登录用户的真实资料（GET /account/profile），协调左/中/右三栏子组件的状态流转
 const router = useRouter()
 
-// 保存通过 JWT 调后端 GET /account/profile 拉取到的真实数据库资料
+// 当前登录用户真实资料（用于左上角头像展示、个人名片浮层与右侧自己消息的头像）
 const profile = ref<UserProfile | null>(null)
-const loading = ref<boolean>(true)
 const loggingOut = ref<boolean>(false)
-const errorMessage = ref<string>('')
 
-// 组件挂载时携带 JWT 请求后端个人资料接口，验证当前登录态与资料修改结果是否已落库
-onMounted(async () => {
-  loading.value = true
-  errorMessage.value = ''
-  try {
-    const resp = await getProfileApi()
-    profile.value = resp.profile
-  } catch (err: unknown) {
-    errorMessage.value = err instanceof Error ? err.message : '加载用户信息失败'
-  } finally {
-    loading.value = false
+// 左侧导航当前激活项：chat(聊天界面) / favorites(收藏) / friends(好友列表)
+const activeTab = ref<NavTab>('chat')
+
+// 前端演示会话与好友列表（后续后端好友、会话与消息接口就绪后直接替换为接口数据）
+const sessions = ref<ChatSession[]>(createDemoSessions())
+const friends = ref<FriendItem[]>(createDemoFriends())
+
+// 当前选中的会话 ID（初始为 null，默认展示干净的空态插画；点击左侧演示会话即进入聊天窗口）
+const activeSessionId = ref<string | null>(null)
+
+// 顶部轻量提示条状态（用于提示待开发模块入口或接口异常）
+const toastMessage = ref<string>('')
+let toastTimer: number | null = null
+
+// 计算当前选中的会话对象，传给右侧 ChatStage 渲染
+const activeSession = computed<ChatSession | null>(() => {
+  if (!activeSessionId.value) {
+    return null
   }
+  return sessions.value.find((item) => item.id === activeSessionId.value) ?? null
 })
 
-// 退出登录：调用后端 POST /account/logout 将当前 JWT 写入 Redis 黑名单，随后清理本地 Token 并回登录页
+// 汇总所有会话的未读角标总数，显示在左侧“聊天界面”图标右上角
+const totalUnread = computed<number>(() => {
+  return sessions.value.reduce((sum, item) => sum + item.unreadCount, 0)
+})
+
+const showToast = (message: string): void => {
+  toastMessage.value = message
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer)
+  }
+  toastTimer = window.setTimeout(() => {
+    toastMessage.value = ''
+    toastTimer = null
+  }, 2600)
+}
+
+// 将新发送的消息追加到指定会话，并同步刷新中栏预览文案、时间与排序置顶
+const appendSelfMessage = (
+  sessionId: string,
+  msg: ChatMessage,
+  previewText: string,
+): void => {
+  const index = sessions.value.findIndex((item) => item.id === sessionId)
+  if (index < 0) {
+    return
+  }
+  const target = sessions.value[index]
+  if (!target) {
+    return
+  }
+  target.messages.push(msg)
+  target.lastMessage = previewText
+  target.lastTime = msg.timeText
+
+  // 若不是第一条会话，将刚发过消息的会话提升到列表顶部（主流 IM 行为）
+  if (index > 0) {
+    sessions.value.splice(index, 1)
+    sessions.value.unshift(target)
+  }
+}
+
+// 选中左侧某个会话时，自动清空该会话的未读红点
+const handleSelectSession = (sessionId: string): void => {
+  activeSessionId.value = sessionId
+  const target = sessions.value.find((item) => item.id === sessionId)
+  if (target) {
+    target.unreadCount = 0
+  }
+}
+
+// 在好友列表中点击某个好友时，切回聊天页签并直接打开对应私聊会话
+const handleStartFriendChat = (friend: FriendItem): void => {
+  activeTab.value = 'chat'
+  handleSelectSession(friend.sessionId)
+}
+
+// 处理右侧聊天框发送文字消息（当前前端本地演示上屏，后续接入 WebSocket 实时发送）
+const handleSendText = (content: string): void => {
+  if (!activeSessionId.value) {
+    return
+  }
+  const msg: ChatMessage = {
+    id: `local-${Date.now()}`,
+    senderRole: 'self',
+    senderName: profile.value?.user_name || '我',
+    msgType: 'text',
+    content,
+    timeText: formatNowTime(),
+  }
+  appendSelfMessage(activeSessionId.value, msg, content)
+}
+
+// 处理右侧聊天框发送图片/视频消息（文件已通过 POST /upload/image 或 /upload/video 真实落盘）
+const handleSendMedia = (payload: { msgType: 'image' | 'video'; url: string }): void => {
+  if (!activeSessionId.value) {
+    return
+  }
+  const summary = payload.msgType === 'image' ? '[图片]' : '[视频]'
+  const msg: ChatMessage = {
+    id: `media-${Date.now()}`,
+    senderRole: 'self',
+    senderName: profile.value?.user_name || '我',
+    msgType: payload.msgType,
+    content: summary,
+    mediaUrl: payload.url,
+    timeText: formatNowTime(),
+  }
+  appendSelfMessage(activeSessionId.value, msg, summary)
+}
+
+const handleCloseSession = (): void => {
+  activeSessionId.value = null
+}
+
+// 从左上角头像弹层进入个人资料修改页（头像/昵称/性别/签名）
+const handleEditProfile = async (): Promise<void> => {
+  await router.push('/profile-setup')
+}
+
+// 从左上角头像弹层退出登录：调后端拉黑 JWT -> 清空本地 Token -> 返回登录页
 const handleLogout = async (): Promise<void> => {
   if (loggingOut.value) {
     return
   }
-
   loggingOut.value = true
   try {
     await logoutApi()
@@ -45,185 +162,82 @@ const handleLogout = async (): Promise<void> => {
     await router.push('/login')
   }
 }
+
+onMounted(async () => {
+  try {
+    const resp = await getProfileApi()
+    profile.value = resp.profile
+  } catch (err: unknown) {
+    showToast(err instanceof Error ? err.message : '加载个人资料失败')
+  }
+})
+
+onBeforeUnmount(() => {
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer)
+    toastTimer = null
+  }
+})
 </script>
 
 <template>
-  <main class="home-page">
-    <section class="home-container">
-      <div class="brand-logo">GIM</div>
-      <h1 class="home-title">CHAT WORKSPACE</h1>
-      <p class="home-subtitle">
-        JWT verified &amp; connected to Go backend (Chat Placeholder)
-      </p>
+  <div class="im-shell">
+    <div v-if="toastMessage" class="shell-toast" role="status">
+      {{ toastMessage }}
+    </div>
 
-      <div v-if="errorMessage" class="error-banner" role="alert">
-        {{ errorMessage }}
-      </div>
+    <NavRail
+      v-model:active-tab="activeTab"
+      :profile="profile"
+      :total-unread="totalUnread"
+      :logging-out="loggingOut"
+      @edit-profile="handleEditProfile"
+      @logout="handleLogout"
+    />
 
-      <div v-if="loading" class="status-loading">Loading profile...</div>
+    <SessionListPanel
+      :active-tab="activeTab"
+      :sessions="sessions"
+      :friends="friends"
+      :active-session-id="activeSessionId"
+      @select-session="handleSelectSession"
+      @start-friend-chat="handleStartFriendChat"
+      @notify="showToast"
+    />
 
-      <div v-else-if="profile" class="account-card">
-        <div class="account-row">
-          <span class="account-label">ACCOUNT ID</span>
-          <span class="account-value">#{{ profile.id }}</span>
-        </div>
-        <div class="account-row">
-          <span class="account-label">NICKNAME</span>
-          <span class="account-value">{{ profile.user_name }}</span>
-        </div>
-        <div class="account-row">
-          <span class="account-label">PHONE</span>
-          <span class="account-value">{{ profile.phone_number }}</span>
-        </div>
-        <div class="account-row account-row-signature">
-          <span class="account-label">SIGNATURE</span>
-          <span class="account-value">
-            {{ profile.signature || '未设置个性签名' }}
-          </span>
-        </div>
-      </div>
-
-      <button
-        class="logout-button"
-        type="button"
-        :disabled="loggingOut"
-        @click="handleLogout"
-      >
-        {{ loggingOut ? 'Logging out...' : 'Log Out' }}
-      </button>
-    </section>
-  </main>
+    <ChatStage
+      :session="activeSession"
+      :current-user="profile"
+      @send-text="handleSendText"
+      @send-media="handleSendMedia"
+      @close-session="handleCloseSession"
+    />
+  </div>
 </template>
 
 <style scoped>
-.home-page {
-  min-height: 100vh;
+.im-shell {
+  position: relative;
+  width: 100%;
+  height: 100vh;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 20px;
+  overflow: hidden;
   background-color: #ffffff;
 }
 
-.home-container {
-  width: 100%;
-  max-width: 368px;
-  text-align: center;
-}
-
-.brand-logo {
-  margin: 0 0 22px;
-  font-family: 'Oswald', 'Bahnschrift', 'Arial Narrow', sans-serif;
-  font-stretch: condensed;
-  font-size: 42px;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  text-transform: uppercase;
-  color: #000000;
-  user-select: none;
-}
-
-.home-title {
-  margin: 0 0 14px;
-  font-family: 'Oswald', 'Bahnschrift', 'Arial Narrow', sans-serif;
-  font-stretch: condensed;
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: 0.01em;
-  text-transform: uppercase;
-  color: #000000;
-}
-
-.home-subtitle {
-  margin: 0 0 24px;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 1.55;
-  color: #444444;
-}
-
-.error-banner {
-  margin-bottom: 14px;
-  padding: 11px 14px;
-  border: 1px solid #d32f2f;
-  background-color: #fff5f5;
-  color: #c62828;
-  font-size: 12.5px;
-  font-weight: 500;
-  text-align: left;
-}
-
-.status-loading {
-  margin-bottom: 22px;
-  padding: 20px;
-  border: 1px solid #e5e5e5;
-  font-size: 13px;
-  color: #767676;
-}
-
-.account-card {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px 16px;
-  margin-bottom: 22px;
-  border: 1px solid #e5e5e5;
-  background-color: #fafafa;
-  text-align: left;
-}
-
-.account-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  font-size: 13px;
-}
-
-.account-row-signature {
-  align-items: flex-start;
-}
-
-.account-label {
-  flex-shrink: 0;
-  font-weight: 700;
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  color: #767676;
-}
-
-.account-value {
-  font-weight: 600;
-  color: #000000;
-  text-align: right;
-  word-break: break-word;
-}
-
-.logout-button {
-  width: 100%;
-  height: 48px;
-  border: none;
-  border-radius: 0;
-  background-color: #000000;
+.shell-toast {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 9px 18px;
+  border-radius: 999px;
+  background-color: rgba(17, 24, 39, 0.88);
   color: #ffffff;
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  cursor: pointer;
-  transition:
-    background-color 0.15s ease,
-    opacity 0.15s ease;
-}
-
-.logout-button:hover:not(:disabled) {
-  background-color: #222222;
-}
-
-.logout-button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.2);
+  z-index: 80;
+  pointer-events: none;
 }
 </style>

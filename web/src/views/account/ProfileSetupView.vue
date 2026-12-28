@@ -2,7 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { checkUserNameApi, getProfileApi, updateProfileApi } from '@/api/account'
-import type { ProfileSetupForm, UpdateProfileReq } from '@/types/account'
+import { uploadImageApi } from '@/api/upload'
+import {
+  USER_SEX_OPTIONS,
+  type ProfileSetupForm,
+  type UpdateProfileReq,
+  type UserSex,
+} from '@/types/account'
+import {
+  ALLOWED_IMAGE_EXTENSIONS,
+  MAX_IMAGE_SIZE,
+  getFileExtension,
+} from '@/types/upload'
 
 // 昵称实时查重状态联合类型（类似 Go 里枚举常量）：
 // idle=初始/无需检测, checking=防抖等待或请求中, available=可用, taken=已被占用, invalid=长度超限, error=网络/服务异常
@@ -11,23 +22,30 @@ type NickNameCheckStatus = 'idle' | 'checking' | 'available' | 'taken' | 'invali
 // 获取路由实例，保存个人资料成功后进入聊天占位页 /home
 const router = useRouter()
 
-// 表单响应式状态：绑定 Nickname 与 Bio / Signature 两个输入控件
+// 表单响应式状态：绑定 Nickname、Sex（默认 0=保密）与 Bio / Signature 三个输入控件
 const form = reactive<ProfileSetupForm>({
   nickName: '',
+  sex: 0,
   signature: '',
 })
 
 // 隐藏的 <input type="file"> 原生 DOM 引用，点击上方圆形头像时通过代码触发选图弹窗
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
-// 头像展示地址（优先展示本地选图预览或后端已有头像 URL；为空时显示默认蓝色相机占位图标）
+// 头像展示地址（优先展示上传中的本地预览或后端返回的 /files/images/... 访问路径；为空时显示默认相机图标）
 const avatarPreviewUrl = ref<string>('')
+
+// 分别记录“进入页面时数据库已有的旧头像 URL”和“本次新上传成功拿到的头像 URL”
+// 作用：1. 新图上传失败时回滚预览到上一张有效头像；2. 仅在本次新上传成功时才把 avatar 字段传给后端更新
+const initialAvatarUrl = ref<string>('')
+const uploadedAvatarUrl = ref<string>('')
 
 // 记录浏览器通过 URL.createObjectURL 生成的临时内存预览地址，组件销毁或换图时及时释放防内存泄漏
 let localObjectUrl: string | null = null
 
-// 页面初始化拉取资料状态、保存提交加载状态与顶部错误提示
+// 页面初始化拉取资料状态、头像上传状态、保存提交加载状态与顶部错误提示
 const loadingProfile = ref<boolean>(false)
+const uploadingAvatar = ref<boolean>(false)
 const saving = ref<boolean>(false)
 const errorMessage = ref<string>('')
 
@@ -41,11 +59,13 @@ const nameCheckTip = ref<string>('')
 // 防抖定时器句柄与单调递增的请求序号（防并发乱序覆盖，类似版本号校验）
 let debounceTimer: number | null = null
 let checkRequestSeq = 0
+let avatarUploadSeq = 0
 
-// 计算属性：当页面还在拉资料、正在提交、正在查重，或昵称已判定重复/超长时，禁止点击保存按钮
+// 计算属性：当页面还在拉资料、正在上传头像、正在提交、正在查重，或昵称已判定重复/超长时，禁止点击保存按钮
 const isSaveDisabled = computed<boolean>(() => {
   return (
     loadingProfile.value ||
+    uploadingAvatar.value ||
     saving.value ||
     nameCheckStatus.value === 'checking' ||
     nameCheckStatus.value === 'taken' ||
@@ -57,6 +77,12 @@ const clearError = (): void => {
   if (errorMessage.value) {
     errorMessage.value = ''
   }
+}
+
+// 切换性别选项（1=男、2=女、0=保密）
+const handleSexSelect = (sex: UserSex): void => {
+  clearError()
+  form.sex = sex
 }
 
 const stopDebounceTimer = (): void => {
@@ -134,23 +160,71 @@ const revokeLocalPreview = (): void => {
 
 // 点击圆形头像或“Upload Avatar”区域时，调起系统文件选择框
 const triggerAvatarPicker = (): void => {
+  if (uploadingAvatar.value || saving.value) {
+    return
+  }
   fileInputRef.value?.click()
 }
 
-// 处理用户选中本地头像图片：当前先做前端即时预览，后端文件上传接口预留空位
-const handleAvatarFileChange = (event: Event): void => {
+// 处理用户选中本地头像图片：前置后缀与体积校验 -> 本地即时预览 -> 调用 POST /upload/image -> 切换为后端 /files/... 真实回显
+const handleAvatarFileChange = async (event: Event): Promise<void> => {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
+  // 立即清空 input.value，确保用户失败重试或再次选择同名文件时依然能触发 change 事件
+  input.value = ''
   if (!file) {
     return
   }
 
+  clearError()
+
+  // 前置校验文件非空、体积上限（5MB）与后缀白名单，与 Go 后端 image_service.go 保持对齐
+  if (file.size <= 0) {
+    errorMessage.value = '文件不能为空'
+    return
+  }
+  if (file.size > MAX_IMAGE_SIZE) {
+    errorMessage.value = '头像图片不能超过 5MB'
+    return
+  }
+  const ext = getFileExtension(file.name)
+  if (!ALLOWED_IMAGE_EXTENSIONS.includes(ext)) {
+    errorMessage.value = '仅支持 jpg、jpeg、png、gif、webp 格式的图片'
+    return
+  }
+
+  // 先用本地内存 URL 立即渲染预览，提升交互响应速度
   revokeLocalPreview()
   localObjectUrl = URL.createObjectURL(file)
   avatarPreviewUrl.value = localObjectUrl
 
-  // TODO: 待后端完成文件上传模块后，在此处调用 uploadAvatarApi(file) 获取图片访问 URL 并暂存，
-  //       提交时随 UpdateProfileReq.avatar 一并保存至数据库
+  avatarUploadSeq += 1
+  const currentSeq = avatarUploadSeq
+  uploadingAvatar.value = true
+
+  try {
+    const res = await uploadImageApi(file)
+    // 如果期间用户又触发了新的上传或离开了页面，丢弃本次过期结果
+    if (currentSeq !== avatarUploadSeq) {
+      return
+    }
+    uploadedAvatarUrl.value = res.url
+    // 上传成功后改用后端返回的 /files/images/... 公开路径展示，顺便直接验证 GET /files/*key 回显链路
+    revokeLocalPreview()
+    avatarPreviewUrl.value = res.url
+  } catch (err: unknown) {
+    if (currentSeq !== avatarUploadSeq) {
+      return
+    }
+    // 上传失败（如把文本改后缀成 .jpg 被后端魔数检测拦下）：回滚为上一次有效头像并展示后端报错
+    revokeLocalPreview()
+    avatarPreviewUrl.value = uploadedAvatarUrl.value || initialAvatarUrl.value
+    errorMessage.value = err instanceof Error ? err.message : '头像上传失败，请稍后重试'
+  } finally {
+    if (currentSeq === avatarUploadSeq) {
+      uploadingAvatar.value = false
+    }
+  }
 }
 
 // 页面挂载时自动携带 JWT 调用 GET /account/profile：
@@ -164,8 +238,10 @@ onMounted(async () => {
       resp.profile.user_name === defaultPlaceholderName ? '' : resp.profile.user_name
     initialNickName.value = existingNickName
     form.nickName = existingNickName
+    form.sex = resp.profile.sex
     form.signature = resp.profile.signature
     if (resp.profile.avatar) {
+      initialAvatarUrl.value = resp.profile.avatar
       avatarPreviewUrl.value = resp.profile.avatar
     }
   } catch (err: unknown) {
@@ -177,7 +253,7 @@ onMounted(async () => {
 
 // 点击 Save & Enter GIM：前置校验 -> 调用 POST /account/updateprofile -> 成功后进入 /home 聊天占位页
 const handleSaveProfile = async (): Promise<void> => {
-  if (saving.value || nameCheckStatus.value === 'checking') {
+  if (saving.value || uploadingAvatar.value || nameCheckStatus.value === 'checking') {
     return
   }
 
@@ -207,15 +283,19 @@ const handleSaveProfile = async (): Promise<void> => {
   errorMessage.value = ''
 
   try {
-    // 头像上传接口暂未接入，不传 avatar 字段（Go 后端 *string 为 nil，安全跳过不覆盖）
     const payload: UpdateProfileReq = {
       user_name: nickName,
+      sex: form.sex,
       signature: form.signature,
+    }
+    // 仅当本轮新上传了头像时才传 avatar 字段；未换头像时保持 undefined，后端 *string 为 nil 不覆盖原头像
+    if (uploadedAvatarUrl.value) {
+      payload.avatar = uploadedAvatarUrl.value
     }
 
     await updateProfileApi(payload)
 
-    // 个人资料保存成功，正式进入聊天占位页
+    // 个人资料（含头像 URL）保存成功，正式进入聊天占位页
     await router.push('/home')
   } catch (err: unknown) {
     errorMessage.value = err instanceof Error ? err.message : '保存个人资料失败，请稍后重试'
@@ -227,6 +307,7 @@ const handleSaveProfile = async (): Promise<void> => {
 onBeforeUnmount(() => {
   stopDebounceTimer()
   checkRequestSeq += 1
+  avatarUploadSeq += 1
   revokeLocalPreview()
 })
 </script>
@@ -239,6 +320,7 @@ onBeforeUnmount(() => {
           class="avatar-circle"
           type="button"
           aria-label="Upload Avatar"
+          :disabled="uploadingAvatar || saving"
           @click="triggerAvatarPicker"
         >
           <img
@@ -284,14 +366,22 @@ onBeforeUnmount(() => {
           ref="fileInputRef"
           class="file-input-hidden"
           type="file"
-          accept="image/*"
+          accept=".jpg,.jpeg,.png,.gif,.webp,image/jpeg,image/png,image/gif,image/webp"
           @change="handleAvatarFileChange"
         />
       </div>
 
       <div class="avatar-caption" @click="triggerAvatarPicker">
         <p class="avatar-title">Upload Avatar</p>
-        <p class="avatar-hint">Tap to choose photo</p>
+        <p class="avatar-hint">
+          {{
+            uploadingAvatar
+              ? 'Uploading...'
+              : avatarPreviewUrl
+                ? 'Tap to change photo'
+                : 'Tap to choose photo'
+          }}
+        </p>
       </div>
 
       <h1 class="setup-title">Complete your profile</h1>
@@ -330,6 +420,27 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="form-item">
+          <span class="form-label">Sex</span>
+          <div class="sex-options" role="radiogroup" aria-label="Sex">
+            <button
+              v-for="option in USER_SEX_OPTIONS"
+              :key="option.value"
+              type="button"
+              role="radio"
+              :aria-checked="form.sex === option.value"
+              :disabled="loadingProfile || saving"
+              :class="[
+                'sex-option',
+                { 'sex-option-active': form.sex === option.value },
+              ]"
+              @click="handleSexSelect(option.value)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="form-item">
           <label class="form-label" for="profile-signature">Bio / Signature</label>
           <textarea
             id="profile-signature"
@@ -347,7 +458,13 @@ onBeforeUnmount(() => {
           type="submit"
           :disabled="isSaveDisabled"
         >
-          {{ saving ? 'Saving...' : 'Save & Enter GIM' }}
+          {{
+            saving
+              ? 'Saving...'
+              : uploadingAvatar
+                ? 'Uploading avatar...'
+                : 'Save & Enter GIM'
+          }}
         </button>
       </form>
 
@@ -407,9 +524,14 @@ onBeforeUnmount(() => {
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-.avatar-circle:hover {
+.avatar-circle:hover:not(:disabled) {
   transform: translateY(-1px);
   box-shadow: 0 8px 24px rgba(37, 99, 235, 0.2);
+}
+
+.avatar-circle:disabled {
+  opacity: 0.72;
+  cursor: wait;
 }
 
 .avatar-image {
@@ -586,6 +708,52 @@ onBeforeUnmount(() => {
 .form-textarea:disabled {
   background-color: #f8fafc;
   color: #94a3b8;
+}
+
+.sex-options {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.sex-option {
+  height: 42px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background-color: #ffffff;
+  color: #334155;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.sex-option:hover:not(:disabled) {
+  border-color: #94a3b8;
+  background-color: #f8fafc;
+}
+
+.sex-option-active {
+  border-color: #3874e8;
+  background-color: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+  box-shadow: 0 0 0 3px rgba(56, 116, 232, 0.12);
+}
+
+.sex-option-active:hover:not(:disabled) {
+  border-color: #2563eb;
+  background-color: #dbeafe;
+}
+
+.sex-option:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .save-button {
