@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"gim/auth"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -305,4 +306,92 @@ func (s *UserAccountService) CheckUserName(ctx context.Context, name string) (bo
 		return false, err
 	}
 	return false, nil
+}
+
+var phoneRegex = regexp.MustCompile(`^1[3-9]\d{9}$`)
+
+func isPhoneNumber(input string) bool {
+	return phoneRegex.MatchString(input)
+}
+
+// toProfileResp 将数据库实体转换为对外公开的资料结构（隔离密码等敏感字段）
+func toProfileResp(u *UserAccount) *ProfileResp {
+	return &ProfileResp{
+		ID:          u.ID,
+		UserName:    u.UserName,
+		PhoneNumber: u.PhoneNumber,
+		Avatar:      u.Avatar,
+		Signature:   u.Signature,
+		Sex:         u.Sex,
+	}
+}
+
+// SearchUsers 通过手机号（优先精准）或昵称（兜底模糊）查找用户
+func (s *UserAccountService) SearchUsers(ctx context.Context, currentUserID uint64, keyword string, limit int) ([]*ProfileResp, error) {
+	// 1. 去除首尾空白；空关键词直接返回空切片，避免触发 LIKE '%%' 全表扫描
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return []*ProfileResp{}, nil
+	}
+	// 2. 如果是合法的 11 位手机号，优先走唯一索引精准查询
+	if isPhoneNumber(keyword) {
+		a, err := s.repo.FindByPhone(ctx, keyword)
+		if err == nil {
+			// 精准命中：如果是当前用户自己，返回空结果；否则直接返回该用户
+			if a.ID == currentUserID {
+				return []*ProfileResp{}, nil
+			}
+			return []*ProfileResp{toProfileResp(a)}, nil
+		}
+		// 仅当“未找到”时才继续往下兜底查昵称；数据库异常则直接返回错误
+		if !errors.Is(err, ErrUserNotFound) {
+			return nil, err
+		}
+	}
+	// 3. 非手机号，或手机号未查到 -> 兜底按昵称模糊搜索并按相关度排序
+	accounts, err := s.repo.SearchUserByName(ctx, keyword, currentUserID, limit)
+	if err != nil {
+		return nil, err
+	}
+	// 使用实际查到的 len(accounts) 初始化容量，避免 limit 为 0 或负数时出问题
+	users := make([]*ProfileResp, 0, len(accounts))
+	for _, account := range accounts {
+		users = append(users, toProfileResp(account))
+	}
+	return users, nil
+}
+
+// GetUsersByIDs 根据一批 userID 批量获取公开资料，返回 map 方便调用方 O(1) 按 ID 取值
+func (s *UserAccountService) GetUsersByIDs(ctx context.Context, ids []uint64) (map[uint64]*ProfileResp, error) {
+	if len(ids) == 0 {
+		return map[uint64]*ProfileResp{}, nil
+	}
+
+	// 对传入的 ids 去重（比如申请记录里同一个人可能有多次历史申请）
+	uniqueIDs := make([]uint64, 0, len(ids))
+	seen := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return map[uint64]*ProfileResp{}, nil
+	}
+
+	accounts, err := s.repo.FindByIDs(ctx, uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make(map[uint64]*ProfileResp, len(accounts))
+	for _, a := range accounts {
+		result[a.ID] = toProfileResp(a)
+	}
+	return result, nil
 }

@@ -29,6 +29,11 @@ export default defineConfig({
         target: 'http://127.0.0.1:8080',
         changeOrigin: true,
       },
+      // 好友模块接口（GET /friend/search 及后续好友申请/列表接口）
+      '/friend': {
+        target: 'http://127.0.0.1:8080',
+        changeOrigin: true,
+      },
     },
   },
 })

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { getProfileApi, logoutApi } from '@/api/account'
 import type { UserProfile } from '@/types/account'
+import type { SearchUserItem } from '@/types/friend'
 import {
   createDemoFriends,
   createDemoSessions,
@@ -13,6 +14,7 @@ import {
   type NavTab,
 } from '@/types/chat'
 import { clearToken } from '@/utils/token'
+import AddFriendModal from './components/AddFriendModal.vue'
 import ChatStage from './components/ChatStage.vue'
 import NavRail from './components/NavRail.vue'
 import SessionListPanel from './components/SessionListPanel.vue'
@@ -34,6 +36,9 @@ const friends = ref<FriendItem[]>(createDemoFriends())
 
 // 当前选中的会话 ID（初始为 null，默认展示干净的空态插画；点击左侧演示会话即进入聊天窗口）
 const activeSessionId = ref<string | null>(null)
+
+// 控制“添加好友”居中搜索弹窗的显隐状态
+const showAddFriendModal = ref<boolean>(false)
 
 // 顶部轻量提示条状态（用于提示待开发模块入口或接口异常）
 const toastMessage = ref<string>('')
@@ -141,6 +146,17 @@ const handleCloseSession = (): void => {
   activeSessionId.value = null
 }
 
+// 点击搜索结果中的“+ 加好友”（待后端好友申请接口就绪后替换为真实请求）
+const handleAddFriendAction = (user: SearchUserItem): void => {
+  showToast(`好友申请接口待后端接入（目标用户：${user.user_name} #${user.id}）`)
+}
+
+// 点击搜索结果中的“发消息”（后续接入真实好友会话后直接打开对应私聊窗口）
+const handleStartChatFromSearch = (user: SearchUserItem): void => {
+  showAddFriendModal.value = false
+  showToast(`即将与 ${user.user_name} 发起私聊（私聊接口待后端接入）`)
+}
+
 // 从左上角头像弹层进入个人资料修改页（头像/昵称/性别/签名）
 const handleEditProfile = async (): Promise<void> => {
   await router.push('/profile-setup')
@@ -202,6 +218,7 @@ onBeforeUnmount(() => {
       :active-session-id="activeSessionId"
       @select-session="handleSelectSession"
       @start-friend-chat="handleStartFriendChat"
+      @open-add-friend="showAddFriendModal = true"
       @notify="showToast"
     />
 
@@ -211,6 +228,13 @@ onBeforeUnmount(() => {
       @send-text="handleSendText"
       @send-media="handleSendMedia"
       @close-session="handleCloseSession"
+    />
+
+    <AddFriendModal
+      :visible="showAddFriendModal"
+      @close="showAddFriendModal = false"
+      @add-friend="handleAddFriendAction"
+      @start-chat="handleStartChatFromSearch"
     />
   </div>
 </template>

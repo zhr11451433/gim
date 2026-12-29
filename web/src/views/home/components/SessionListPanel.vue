@@ -13,6 +13,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'select-session': [sessionId: string]
   'start-friend-chat': [friend: FriendItem]
+  'open-add-friend': []
   notify: [message: string]
 }>()
 
@@ -64,7 +65,7 @@ const togglePlusMenu = (): void => {
 const handleQuickAction = (action: 'add-friend' | 'create-group'): void => {
   showPlusMenu.value = false
   if (action === 'add-friend') {
-    emit('notify', '好友搜索与申请模块待后端就绪后接入，入口已预留')
+    emit('open-add-friend')
     return
   }
   emit('notify', '创建群组模块待后端就绪后接入，入口已预留')

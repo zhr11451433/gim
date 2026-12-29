@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"gim/auth"
+	"gim/friend"
 	"gim/middleware"
 	"gim/storage"
 	"gim/upload"
@@ -72,6 +73,14 @@ func NewRoute(cfg RouterConfig) *gin.Engine {
 	}
 	// 文件访问接口保持公开，供前端 <img> / <video> 标签直接加载
 	r.GET("/files/*key", uploadHandler.ServeFile)
-
+	//好友的操作
+	friendsRepo := friend.NewFriendsRepo(cfg.DB)
+	friendsService := friend.NewFriendsService(friendsRepo, userAccountService)
+	friendsHandler := friend.NewFriendsHandler(friendsService)
+	friendGroup := r.Group("/friend")
+	friendGroup.Use(middleware.JWTAuth(cfg.JWT))
+	{
+		friendGroup.GET("/search", friendsHandler.SearchUsers)
+	}
 	return r
 }
