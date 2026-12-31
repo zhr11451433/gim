@@ -38,6 +38,7 @@ type UserAccountRepository interface {
 	SearchUserByName(ctx context.Context, keyword string, excludeID uint64, limit int) ([]*UserAccount, error)
 	// FindByIDs 查好友申请列表和好友列表
 	FindByIDs(ctx context.Context, ids []uint64) ([]*UserAccount, error)
+	ExistsByID(ctx context.Context, userID uint64) (bool, error)
 }
 
 type UserAccountRepo struct {
@@ -193,4 +194,25 @@ func (u *UserAccountRepo) FindByIDs(ctx context.Context, ids []uint64) ([]*UserA
 		return nil, fmt.Errorf("%w: %v", ErrDataBase, err)
 	}
 	return users, nil
+}
+
+// ExistsByID 判断用户是否存在
+func (u *UserAccountRepo) ExistsByID(ctx context.Context, userID uint64) (bool, error) {
+	if userID == 0 {
+		return false, nil
+	}
+	var exists int
+	err := u.db.WithContext(ctx).
+		Model(&UserAccount{}).
+		Select("1").
+		Where("id = ?", userID).
+		Limit(1).
+		Take(&exists).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: %v", ErrDataBase, err)
+	}
+	return true, nil
 }

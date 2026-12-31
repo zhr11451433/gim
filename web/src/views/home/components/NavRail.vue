@@ -8,6 +8,7 @@ const props = defineProps<{
   profile: UserProfile | null
   activeTab: NavTab
   totalUnread: number
+  pendingFriendRequests: number
   loggingOut: boolean
 }>()
 
@@ -222,6 +223,9 @@ onBeforeUnmount(() => {
           <circle cx="12" cy="9" r="2.2" />
           <path d="M8.8 14.5c.7-1.3 1.9-2 3.2-2s2.5.7 3.2 2" />
         </svg>
+        <span v-if="pendingFriendRequests > 0" class="unread-badge">
+          {{ pendingFriendRequests > 99 ? '99+' : pendingFriendRequests }}
+        </span>
       </button>
     </nav>
   </aside>

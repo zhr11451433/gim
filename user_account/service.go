@@ -395,3 +395,8 @@ func (s *UserAccountService) GetUsersByIDs(ctx context.Context, ids []uint64) (m
 	}
 	return result, nil
 }
+
+func (s *UserAccountService) ExistsByID(ctx context.Context, userID uint64) (bool, error) {
+	ok, err := s.repo.ExistsByID(ctx, userID)
+	return ok, err
+}

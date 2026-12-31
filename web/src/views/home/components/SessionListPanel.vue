@@ -1,18 +1,30 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { ChatSession, FriendItem, NavTab } from '@/types/chat'
+import type { ChatSession, NavTab } from '@/types/chat'
+import {
+  getFriendDisplayName,
+  getUserAvatarBg,
+  getUserAvatarText,
+  type ContactsStageView,
+  type FriendProfileItem,
+} from '@/types/friend'
 
-// 中栏面板入参：根据当前 activeTab 展示会话列表、收藏占位或好友列表
+// 中栏面板入参：根据 activeTab 展示会话列表、收藏占位或真实好友列表
 const props = defineProps<{
   activeTab: NavTab
   sessions: ChatSession[]
-  friends: FriendItem[]
+  friends: FriendProfileItem[]
+  friendsLoading: boolean
+  pendingFriendRequests: number
   activeSessionId: string | null
+  contactsView: ContactsStageView
+  selectedFriendId: number | null
 }>()
 
 const emit = defineEmits<{
   'select-session': [sessionId: string]
-  'start-friend-chat': [friend: FriendItem]
+  'select-friend': [friendId: number]
+  'open-friend-requests': []
   'open-add-friend': []
   notify: [message: string]
 }>()
@@ -24,6 +36,9 @@ const searchKeyword = ref<string>('')
 // 控制右上角 '+' 号快捷菜单（添加好友 / 发起群聊）的展开状态
 const showPlusMenu = ref<boolean>(false)
 const plusMenuRef = ref<HTMLElement | null>(null)
+
+// 记录头像图片加载失败的好友 ID，失败时自动降级展示首字彩色圆头像
+const failedAvatarIds = ref<Set<number>>(new Set())
 
 // 按关键词实时过滤会话列表（匹配会话名称或最后一条消息预览）
 const filteredSessions = computed<ChatSession[]>(() => {
@@ -38,18 +53,29 @@ const filteredSessions = computed<ChatSession[]>(() => {
   )
 })
 
-// 按关键词实时过滤好友列表（匹配昵称或手机号）
-const filteredFriends = computed<FriendItem[]>(() => {
+// 按关键词实时过滤真实好友列表（支持匹配备注名、原昵称或手机号）
+const filteredFriends = computed<FriendProfileItem[]>(() => {
   const kw = searchKeyword.value.trim().toLowerCase()
   if (!kw) {
     return props.friends
   }
   return props.friends.filter(
     (item) =>
-      item.name.toLowerCase().includes(kw) ||
-      item.phone.includes(kw),
+      item.remark.toLowerCase().includes(kw) ||
+      item.user_name.toLowerCase().includes(kw) ||
+      item.phone_number.includes(kw),
   )
 })
+
+const hasValidFriendAvatar = (friend: FriendProfileItem): boolean => {
+  return Boolean(friend.avatar) && !failedAvatarIds.value.has(friend.user_id)
+}
+
+const handleFriendAvatarError = (userId: number): void => {
+  const next = new Set(failedAvatarIds.value)
+  next.add(userId)
+  failedAvatarIds.value = next
+}
 
 const toggleSearchBar = (): void => {
   showSearchBar.value = !showSearchBar.value
@@ -201,7 +227,7 @@ onBeforeUnmount(() => {
         v-model="searchKeyword"
         class="search-input"
         type="text"
-        placeholder="搜索昵称、手机号或消息..."
+        placeholder="搜索备注、昵称、手机号或消息..."
       />
     </div>
 
@@ -279,9 +305,12 @@ onBeforeUnmount(() => {
       <template v-else>
         <div class="friends-section">
           <button
-            class="friend-entry-item"
             type="button"
-            @click="handleFriendFeatureNotice('新的朋友与好友申请')"
+            :class="[
+              'friend-entry-item',
+              { 'friend-entry-active': contactsView === 'requests' },
+            ]"
+            @click="emit('open-friend-requests')"
           >
             <span class="entry-icon entry-icon-coral">
               <svg
@@ -304,6 +333,9 @@ onBeforeUnmount(() => {
               <span class="entry-title">新的朋友</span>
               <span class="entry-sub">查看与处理好友申请</span>
             </div>
+            <span v-if="pendingFriendRequests > 0" class="session-unread">
+              {{ pendingFriendRequests > 99 ? '99+' : pendingFriendRequests }}
+            </span>
           </button>
 
           <button
@@ -338,27 +370,52 @@ onBeforeUnmount(() => {
             好友列表 ({{ filteredFriends.length }})
           </div>
 
-          <div v-if="filteredFriends.length === 0" class="list-empty">
+          <div v-if="friendsLoading && friends.length === 0" class="list-empty">
+            正在加载好友列表...
+          </div>
+
+          <div v-else-if="friends.length === 0" class="list-empty">
+            暂无好友，点击右上角「+」添加好友
+          </div>
+
+          <div v-else-if="filteredFriends.length === 0" class="list-empty">
             暂无匹配的好友
           </div>
 
           <button
             v-for="friend in filteredFriends"
-            :key="friend.id"
-            class="friend-item"
+            :key="friend.user_id"
             type="button"
-            @click="emit('start-friend-chat', friend)"
+            :class="[
+              'friend-item',
+              {
+                'friend-item-active':
+                  contactsView === 'detail' &&
+                  selectedFriendId === friend.user_id,
+              },
+            ]"
+            @click="emit('select-friend', friend.user_id)"
           >
+            <img
+              v-if="hasValidFriendAvatar(friend)"
+              :src="friend.avatar"
+              :alt="getFriendDisplayName(friend)"
+              class="friend-avatar-img"
+              @error="handleFriendAvatarError(friend.user_id)"
+            />
             <div
+              v-else
               class="session-avatar"
-              :style="{ backgroundColor: friend.avatarBg }"
+              :style="{ backgroundColor: getUserAvatarBg(friend.user_id) }"
             >
-              <span>{{ friend.avatarText }}</span>
-              <span v-if="friend.online" class="session-online-dot"></span>
+              <span>{{ getUserAvatarText(getFriendDisplayName(friend)) }}</span>
             </div>
+
             <div class="friend-meta">
-              <div class="session-name">{{ friend.name }}</div>
-              <div class="session-preview">{{ friend.signature }}</div>
+              <div class="session-name">{{ getFriendDisplayName(friend) }}</div>
+              <div class="session-preview">
+                {{ friend.signature || '这个人很懒，什么都没写' }}
+              </div>
             </div>
           </button>
         </div>
@@ -540,6 +597,15 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 
+.friend-avatar-img {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid #f0f2f5;
+}
+
 .session-online-dot {
   position: absolute;
   right: 0;
@@ -682,6 +748,11 @@ onBeforeUnmount(() => {
   background-color: #f6f7f9;
 }
 
+.friend-entry-active,
+.friend-entry-active:hover {
+  background-color: #fff3ef;
+}
+
 .entry-icon {
   width: 40px;
   height: 40px;
@@ -702,6 +773,7 @@ onBeforeUnmount(() => {
 }
 
 .entry-text {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -742,6 +814,11 @@ onBeforeUnmount(() => {
 
 .friend-item:hover {
   background-color: #f6f7f9;
+}
+
+.friend-item-active,
+.friend-item-active:hover {
+  background-color: #fff3ef;
 }
 
 .friend-meta {

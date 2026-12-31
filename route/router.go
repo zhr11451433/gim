@@ -81,6 +81,13 @@ func NewRoute(cfg RouterConfig) *gin.Engine {
 	friendGroup.Use(middleware.JWTAuth(cfg.JWT))
 	{
 		friendGroup.GET("/search", friendsHandler.SearchUsers)
+		friendGroup.POST("/request", friendsHandler.SendFriendRequest)
+		friendGroup.GET("/requests", friendsHandler.ListReceivedRequests)
+		friendGroup.POST("/request/accept", friendsHandler.AcceptFriendRequest)
+		friendGroup.POST("/request/reject", friendsHandler.RejectFriendRequest)
+		friendGroup.GET("/list", friendsHandler.ListFriends)
+		friendGroup.POST("/remark", friendsHandler.UpdateRemark)
+		friendGroup.DELETE("/:id", friendsHandler.DeleteFriend)
 	}
 	return r
 }

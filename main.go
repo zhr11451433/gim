@@ -7,6 +7,7 @@ import (
 	"gim/auth"
 	"gim/config"
 	"gim/database"
+	"gim/friend"
 	"gim/route"
 	"gim/storage"
 
@@ -28,6 +29,8 @@ const path = "config/config.yaml"
 // models 表示所有的数据表
 var models = []any{
 	&user_account.UserAccount{},
+	&friend.Friend{},
+	&friend.FriendRequest{},
 }
 
 // AutoMigrate 在主函数里建表
@@ -117,10 +120,10 @@ func main() {
 	fmt.Printf("Storage 初始化成功 (driver=%s)\n", cfg.Storage.Driver)
 	//web服务启动与关闭
 	r := route.NewRoute(route.RouterConfig{
-		DB: db,
-		JWT: jwt,
-		RDB: rdb,
-		Storage: st,
+		DB:          db,
+		JWT:         jwt,
+		RDB:         rdb,
+		Storage:     st,
 		FFprobePath: cfg.Storage.FFprobePath,
 	})
 	err = RunServer(cfg.Server.Port, r)

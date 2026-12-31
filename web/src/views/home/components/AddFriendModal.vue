@@ -1,73 +1,53 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { searchUsersApi } from '@/api/friend'
+import { searchUsersApi, sendFriendRequestApi } from '@/api/friend'
 import { USER_SEX_LABEL_MAP, type UserSex } from '@/types/account'
-import type { FriendRelationStatus, SearchUserItem } from '@/types/friend'
+import {
+  getUserAvatarBg,
+  getUserAvatarText,
+  maskPhoneNumber,
+  type FriendRelationStatus,
+  type SearchUserItem,
+} from '@/types/friend'
 
-// 弹窗组件入参：由外层 HomeView 统一控制显示与隐藏
+// 入参：弹窗显隐、当前已有真实好友 ID 列表（用于自动识别“已是好友”）、当前登录用户昵称（用于验证附言默认值）
 const props = defineProps<{
   visible: boolean
+  friendIds: number[]
+  currentUserName: string
 }>()
 
-// 向父容器 HomeView 抛出的事件：关闭弹窗、点击“+ 加好友”、点击“发消息”
+// 向父容器 HomeView 抛出的事件：关闭弹窗、自动成为好友后通知刷新、点击“发消息”、展示顶部提示条
 const emit = defineEmits<{
   close: []
-  'add-friend': [user: SearchUserItem]
+  'friend-added': []
   'start-chat': [user: SearchUserItem]
+  notify: [message: string]
 }>()
 
-// 输入框 DOM 引用，用于弹窗打开后自动聚焦，省去用户再次点击
 const searchInputRef = ref<HTMLInputElement | null>(null)
+const requestInputRef = ref<HTMLInputElement | null>(null)
 
-// 当前搜索输入框的值与最近一次实际发起查询的关键词（用于空态提示“未找到与「xxx」匹配的用户”）
 const keyword = ref<string>('')
 const lastSearchedKeyword = ref<string>('')
-
-// 搜索请求状态：是否加载中、是否已执行过查询、接口错误文案、查询结果列表
 const loading = ref<boolean>(false)
 const hasSearched = ref<boolean>(false)
 const errorMessage = ref<string>('')
 const results = ref<SearchUserItem[]>([])
-
-// 记录头像图片加载失败的用户 ID，失败时自动降级展示彩色首字头像
 const failedAvatarIds = ref<Set<number>>(new Set())
 
-// 递增请求序号：防止连续快速搜索时，先发出但慢返回的旧响应覆盖新结果（竞态保护）
+// 内联验证附言展开态：记录当前正准备发送申请的目标用户 ID、附言内容与提交中状态
+const expandingUserId = ref<number | null>(null)
+const requestMessage = ref<string>('')
+const sendingUserId = ref<number | null>(null)
+
+// 本次会话内已发送申请/已自动成为好友的用户 ID 集合，避免刷新前重复点击发送
+const localPendingIds = ref<Set<number>>(new Set())
+const localFriendIds = ref<Set<number>>(new Set())
+
+// 递增请求序号：防止连续快速搜索时，旧请求晚返回覆盖新搜索结果
 let latestRequestId = 0
 
-// 无头像时的柔和底色池，根据用户 ID 取模分配，保证同一用户每次看到的颜色一致
-const AVATAR_BG_PALETTE = [
-  '#ff7b5c',
-  '#3b82f6',
-  '#10b981',
-  '#8b5cf6',
-  '#f59e0b',
-  '#ec4899',
-] as const
-
-const getAvatarBg = (userId: number): string => {
-  return AVATAR_BG_PALETTE[userId % AVATAR_BG_PALETTE.length] ?? '#ff7b5c'
-}
-
-// 取用户昵称首字符作为无头像时的兜底文字（兼容中英文与空串）
-const getAvatarText = (userName: string): string => {
-  const trimmed = userName.trim()
-  return trimmed ? trimmed.slice(0, 1).toUpperCase() : 'G'
-}
-
-// 手机号脱敏显示：11 位手机号将中间 4 位替换为 ****（如 13800138000 -> 138****8000）
-const maskPhoneNumber = (phone: string): string => {
-  const trimmed = phone.trim()
-  if (trimmed.length === 11) {
-    return `${trimmed.slice(0, 3)}****${trimmed.slice(7)}`
-  }
-  if (trimmed.length >= 7) {
-    return `${trimmed.slice(0, 3)}****${trimmed.slice(-4)}`
-  }
-  return trimmed
-}
-
-// 根据性别枚举返回对应的标签样式类名（男=蓝、女=珊瑚粉、保密=浅灰）
 const getSexBadgeClass = (sex: UserSex): string => {
   if (sex === 1) {
     return 'sex-badge-male'
@@ -78,8 +58,20 @@ const getSexBadgeClass = (sex: UserSex): string => {
   return 'sex-badge-secret'
 }
 
-// 读取目标用户与当前用户的关系状态；后端暂未返回 relation_status 时默认按陌生人处理
+// 综合判断目标用户当前的关系状态：
+// 1. 若已在真实好友列表中或刚触发双向奔赴自动通过 -> friend（发消息）
+// 2. 若本次已发过申请或后端 409 告知已发送 -> pending（等待验证，禁用）
+// 3. 否则回退使用后端未来可能返回的 relation_status，默认为 stranger（+ 加好友）
 const getRelationStatus = (user: SearchUserItem): FriendRelationStatus => {
+  if (
+    props.friendIds.includes(user.id) ||
+    localFriendIds.value.has(user.id)
+  ) {
+    return 'friend'
+  }
+  if (localPendingIds.value.has(user.id)) {
+    return 'pending'
+  }
   return user.relation_status ?? 'stranger'
 }
 
@@ -93,8 +85,20 @@ const handleAvatarError = (userId: number): void => {
   failedAvatarIds.value = next
 }
 
-// 重置弹窗内部状态（每次关闭或清空关键词时调用）
-const resetModalState = (): void => {
+const markLocalPending = (userId: number): void => {
+  const next = new Set(localPendingIds.value)
+  next.add(userId)
+  localPendingIds.value = next
+}
+
+const markLocalFriend = (userId: number): void => {
+  const next = new Set(localFriendIds.value)
+  next.add(userId)
+  localFriendIds.value = next
+}
+
+// 重置本次弹窗的搜索关键词与列表（保留 localPendingIds，避免关窗重搜同一个人又显示可点）
+const resetSearchState = (): void => {
   latestRequestId += 1
   keyword.value = ''
   lastSearchedKeyword.value = ''
@@ -103,6 +107,8 @@ const resetModalState = (): void => {
   errorMessage.value = ''
   results.value = []
   failedAvatarIds.value = new Set()
+  expandingUserId.value = null
+  requestMessage.value = ''
 }
 
 const handleClose = (): void => {
@@ -110,7 +116,7 @@ const handleClose = (): void => {
 }
 
 const handleClearKeyword = (): void => {
-  resetModalState()
+  resetSearchState()
   void nextTick(() => {
     searchInputRef.value?.focus()
   })
@@ -127,11 +133,11 @@ const handleSearch = async (): Promise<void> => {
   const requestId = ++latestRequestId
   loading.value = true
   errorMessage.value = ''
+  expandingUserId.value = null
   lastSearchedKeyword.value = trimmed
 
   try {
     const resp = await searchUsersApi({ keyword: trimmed, limit: 20 })
-    // 若在等待期间用户发起了更新的搜索或关闭了弹窗，直接丢弃本次过期的返回结果
     if (requestId !== latestRequestId) {
       return
     }
@@ -152,27 +158,109 @@ const handleSearch = async (): Promise<void> => {
   }
 }
 
-const handleAddFriend = (user: SearchUserItem): void => {
-  emit('add-friend', user)
+// 点击陌生人行的“+ 加好友”：在该行下方内联展开验证附言输入框
+const openRequestComposer = (user: SearchUserItem): void => {
+  if (expandingUserId.value === user.id) {
+    expandingUserId.value = null
+    return
+  }
+  expandingUserId.value = user.id
+  requestMessage.value = props.currentUserName
+    ? `你好，我是 ${props.currentUserName}`
+    : ''
+  errorMessage.value = ''
+  void nextTick(() => {
+    requestInputRef.value?.focus()
+  })
+}
+
+const cancelRequestComposer = (): void => {
+  expandingUserId.value = null
+  requestMessage.value = ''
+}
+
+// 提交好友申请：POST /friend/request
+const submitFriendRequest = async (user: SearchUserItem): Promise<void> => {
+  if (sendingUserId.value !== null) {
+    return
+  }
+
+  const trimmedMsg = requestMessage.value.trim()
+  if (Array.from(trimmedMsg).length > 128) {
+    errorMessage.value = '验证消息不能超过 128 个字符'
+    return
+  }
+
+  sendingUserId.value = user.id
+  errorMessage.value = ''
+
+  try {
+    const resp = await sendFriendRequestApi({
+      to_user_id: user.id,
+      message: trimmedMsg,
+    })
+
+    expandingUserId.value = null
+    requestMessage.value = ''
+
+    // 若对方此前已向我发过申请，后端直接双向同意并返回 auto_accepted: true
+    if (resp.auto_accepted) {
+      markLocalFriend(user.id)
+      emit('friend-added')
+      emit('notify', resp.status || '对方已向你发送申请，已自动成为好友')
+      return
+    }
+
+    markLocalPending(user.id)
+    emit('notify', resp.status || '好友申请已发送')
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '发送好友申请失败'
+    errorMessage.value = msg
+
+    // 针对后端 409 状态冲突做前端按钮态同步，避免用户重复点击
+    if (msg.includes('已发送过好友申请')) {
+      markLocalPending(user.id)
+      expandingUserId.value = null
+    } else if (msg.includes('已经是好友')) {
+      markLocalFriend(user.id)
+      expandingUserId.value = null
+      emit('friend-added')
+    }
+  } finally {
+    sendingUserId.value = null
+  }
 }
 
 const handleStartChat = (user: SearchUserItem): void => {
   emit('start-chat', user)
 }
 
-// 监听全局 ESC 键：弹窗可见时按下 ESC 快捷关闭
 const handleKeydown = (event: KeyboardEvent): void => {
   if (props.visible && event.key === 'Escape') {
     handleClose()
   }
 }
 
-// 监听弹窗显隐变化：打开时重置旧状态并自动聚焦输入框；关闭时递增序号使在途请求自动失效
+// 若父组件删除了某位好友，同步清理 localFriendIds 缓存，防止搜回来仍错误显示“发消息”
+watch(
+  () => props.friendIds,
+  (ids) => {
+    const idSet = new Set(ids)
+    const nextLocalFriends = new Set<number>()
+    for (const id of localFriendIds.value) {
+      if (idSet.has(id)) {
+        nextLocalFriends.add(id)
+      }
+    }
+    localFriendIds.value = nextLocalFriends
+  },
+)
+
 watch(
   () => props.visible,
   (isVisible) => {
     if (isVisible) {
-      resetModalState()
+      resetSearchState()
       void nextTick(() => {
         searchInputRef.value?.focus()
       })
@@ -361,62 +449,99 @@ onBeforeUnmount(() => {
           <div class="result-count">找到 {{ results.length }} 位用户</div>
 
           <div class="result-list">
-            <div v-for="user in results" :key="user.id" class="user-row">
-              <div class="user-left">
-                <img
-                  v-if="hasValidAvatar(user)"
-                  :src="user.avatar"
-                  :alt="user.user_name"
-                  class="user-avatar-img"
-                  @error="handleAvatarError(user.id)"
-                />
-                <div
-                  v-else
-                  class="user-avatar-fallback"
-                  :style="{ backgroundColor: getAvatarBg(user.id) }"
-                >
-                  {{ getAvatarText(user.user_name) }}
+            <div v-for="user in results" :key="user.id" class="user-item-block">
+              <div class="user-row">
+                <div class="user-left">
+                  <img
+                    v-if="hasValidAvatar(user)"
+                    :src="user.avatar"
+                    :alt="user.user_name"
+                    class="user-avatar-img"
+                    @error="handleAvatarError(user.id)"
+                  />
+                  <div
+                    v-else
+                    class="user-avatar-fallback"
+                    :style="{ backgroundColor: getUserAvatarBg(user.id) }"
+                  >
+                    {{ getUserAvatarText(user.user_name) }}
+                  </div>
+
+                  <div class="user-info">
+                    <div class="user-name-line">
+                      <span class="user-name">{{ user.user_name }}</span>
+                      <span :class="['sex-badge', getSexBadgeClass(user.sex)]">
+                        {{ USER_SEX_LABEL_MAP[user.sex] }}
+                      </span>
+                    </div>
+                    <div class="user-sub-line">
+                      {{ maskPhoneNumber(user.phone_number) }} ·
+                      {{ user.signature || '这个人很懒，什么都没写' }}
+                    </div>
+                  </div>
                 </div>
 
-                <div class="user-info">
-                  <div class="user-name-line">
-                    <span class="user-name">{{ user.user_name }}</span>
-                    <span :class="['sex-badge', getSexBadgeClass(user.sex)]">
-                      {{ USER_SEX_LABEL_MAP[user.sex] }}
-                    </span>
-                  </div>
-                  <div class="user-sub-line">
-                    {{ maskPhoneNumber(user.phone_number) }} ·
-                    {{ user.signature || '这个人很懒，什么都没写' }}
-                  </div>
+                <div class="user-action">
+                  <button
+                    v-if="getRelationStatus(user) === 'stranger'"
+                    class="action-btn action-btn-add"
+                    type="button"
+                    @click="openRequestComposer(user)"
+                  >
+                    {{ expandingUserId === user.id ? '收起' : '+ 加好友' }}
+                  </button>
+                  <button
+                    v-else-if="getRelationStatus(user) === 'pending'"
+                    class="action-btn action-btn-pending"
+                    type="button"
+                    disabled
+                  >
+                    等待验证
+                  </button>
+                  <button
+                    v-else
+                    class="action-btn action-btn-chat"
+                    type="button"
+                    @click="handleStartChat(user)"
+                  >
+                    发消息
+                  </button>
                 </div>
               </div>
 
-              <div class="user-action">
-                <button
-                  v-if="getRelationStatus(user) === 'stranger'"
-                  class="action-btn action-btn-add"
-                  type="button"
-                  @click="handleAddFriend(user)"
-                >
-                  + 加好友
-                </button>
-                <button
-                  v-else-if="getRelationStatus(user) === 'pending'"
-                  class="action-btn action-btn-pending"
-                  type="button"
-                  disabled
-                >
-                  等待验证
-                </button>
-                <button
-                  v-else
-                  class="action-btn action-btn-chat"
-                  type="button"
-                  @click="handleStartChat(user)"
-                >
-                  发消息
-                </button>
+              <div v-if="expandingUserId === user.id" class="request-composer">
+                <input
+                  ref="requestInputRef"
+                  v-model="requestMessage"
+                  class="composer-input"
+                  type="text"
+                  maxlength="128"
+                  placeholder="填写验证消息（最多 128 字，可留空）"
+                  @keydown.enter.prevent="submitFriendRequest(user)"
+                />
+                <div class="composer-footer">
+                  <span class="composer-count">
+                    {{ Array.from(requestMessage).length }}/128
+                  </span>
+                  <div class="composer-btns">
+                    <button
+                      class="composer-cancel-btn"
+                      type="button"
+                      :disabled="sendingUserId === user.id"
+                      @click="cancelRequestComposer"
+                    >
+                      取消
+                    </button>
+                    <button
+                      class="composer-send-btn"
+                      type="button"
+                      :disabled="sendingUserId === user.id"
+                      @click="submitFriendRequest(user)"
+                    >
+                      {{ sendingUserId === user.id ? '发送中...' : '发送申请' }}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -659,8 +784,16 @@ onBeforeUnmount(() => {
 }
 
 .result-list {
-  max-height: 316px;
+  max-height: 340px;
   overflow-y: auto;
+}
+
+.user-item-block {
+  border-bottom: 1px solid #f1f3f6;
+}
+
+.user-item-block:last-child {
+  border-bottom: none;
 }
 
 .user-row {
@@ -669,12 +802,6 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 14px;
   padding: 13px 2px;
-  border-bottom: 1px solid #f1f3f6;
-}
-
-.user-row:last-child {
-  border-bottom: none;
-  padding-bottom: 4px;
 }
 
 .user-left {
@@ -802,5 +929,84 @@ onBeforeUnmount(() => {
 
 .action-btn-chat:hover {
   background-color: #dbeafe;
+}
+
+.request-composer {
+  margin: 0 2px 14px;
+  padding: 12px;
+  border-radius: 10px;
+  background-color: #f8f9fb;
+  border: 1px solid #eceef2;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.composer-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background-color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  color: #111827;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.composer-input:focus {
+  border-color: #ff6b4a;
+}
+
+.composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.composer-count {
+  font-size: 11.5px;
+  color: #9ca3af;
+}
+
+.composer-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.composer-cancel-btn,
+.composer-send-btn {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.composer-cancel-btn {
+  border: 1px solid #e5e7eb;
+  background-color: #ffffff;
+  color: #6b7280;
+}
+
+.composer-send-btn {
+  border: none;
+  background-color: #ff6b4a;
+  color: #ffffff;
+}
+
+.composer-send-btn:hover:not(:disabled) {
+  background-color: #f25a38;
+}
+
+.composer-cancel-btn:disabled,
+.composer-send-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 </style>
