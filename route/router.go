@@ -4,6 +4,7 @@ import (
 	"context"
 	"gim/auth"
 	"gim/friend"
+	"gim/gateway"
 	"gim/middleware"
 	"gim/storage"
 	"gim/upload"
@@ -27,6 +28,7 @@ type RouterConfig struct {
 	RDB         *redis.Client
 	Storage     storage.Store
 	FFprobePath string
+	WSManager   *gateway.Manager
 }
 
 func NewRoute(cfg RouterConfig) *gin.Engine {
@@ -88,6 +90,13 @@ func NewRoute(cfg RouterConfig) *gin.Engine {
 		friendGroup.GET("/list", friendsHandler.ListFriends)
 		friendGroup.POST("/remark", friendsHandler.UpdateRemark)
 		friendGroup.DELETE("/:id", friendsHandler.DeleteFriend)
+	}
+	// WebSocket 长连接网关
+	// 注意：不要挂载 HTTP 的 middleware.JWTAuth，鉴权在 wsHandler.Connect 升级前内部完成
+	if cfg.WSManager != nil {
+		// 第 3 个参数 onMessage 当前先传 nil，下一步写完私聊消息模块后再传入业务路由器
+		wsHandler := gateway.NewHandler(cfg.WSManager, cfg.JWT, nil)
+		r.GET("/ws", wsHandler.Connect)
 	}
 	return r
 }

@@ -8,6 +8,7 @@ import (
 	"gim/config"
 	"gim/database"
 	"gim/friend"
+	"gim/gateway"
 	"gim/route"
 	"gim/storage"
 
@@ -42,7 +43,7 @@ func AutoMigrate(db *gorm.DB) error {
 }
 
 // RunServer web服务优雅关闭
-func RunServer(port int, router *gin.Engine) error {
+func RunServer(port int, router *gin.Engine, onShutdown func()) error {
 	log.Printf("server listening on :%d", port)
 	srv := &http.Server{
 		Addr:              ":" + strconv.Itoa(port),
@@ -63,6 +64,9 @@ func RunServer(port int, router *gin.Engine) error {
 	case <-ctx.Done():
 
 		log.Println("shutting down")
+		if onShutdown != nil {
+			onShutdown()
+		}
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -118,6 +122,9 @@ func main() {
 		log.Fatalf("初始化 Storage 失败: %v", err)
 	}
 	fmt.Printf("Storage 初始化成功 (driver=%s)\n", cfg.Storage.Driver)
+
+	// WebSocket 连接池（一阶段内存连接池，后续也可作为 gateway.Pusher 注入好友/消息模块）
+	wsManager := gateway.NewManager()
 	//web服务启动与关闭
 	r := route.NewRoute(route.RouterConfig{
 		DB:          db,
@@ -125,8 +132,9 @@ func main() {
 		RDB:         rdb,
 		Storage:     st,
 		FFprobePath: cfg.Storage.FFprobePath,
+		WSManager:   wsManager,
 	})
-	err = RunServer(cfg.Server.Port, r)
+	err = RunServer(cfg.Server.Port, r, wsManager.CloseAll)
 	if err != nil {
 		log.Fatal(err)
 	}
